@@ -83,3 +83,13 @@ In `src/runtime.py` the `research.synthesize` tool (effect `llm.complete`, ungat
 **A step only sees the steps it lists in `after`.** A transitive dependency is not in scope: `draft_step after analyze` could not read `recall` even though `analyze after ... recall`. Add the step to `after` explicitly.
 
 **Tag search needs an "any of these AND all of those" mode.** Matching any topic tag alone pulls back a session's own meta node and interim draft as "prior research". `search_by_tags(topics, require=["status:final"])` — overlap on any topic, but only among published nodes — is the useful query.
+
+## 2026-12-09 — Nodus 6.6.1 (from 5.14.0)
+
+**All five of the 5.14.0 workarounds are gone**, and 153 tests pass without them. Superseded above: a checkpoint rollback **with a payload** on a waiting run is accepted again (#870), so a rejection is one `resume_workflow(id, "before_draft", {"feedback": ...})`; `vm.builtin_resume_workflow` resumes with this host's tools and effect store (#868); rehydrated step results keep their key order (#871); and SQLite is the default workflow store.
+
+**Start a workflow from `fn main()`, not the top level.** Nodus resumes by running the stored program's top level again, skipping `main()`, and since 6.0 it refuses one whose top level calls a host function. A host no longer has to set `vm.source_code` by hand to keep its driver line out of the stored program.
+
+**`runtime.active_vm()` is the public name** for what this project reached as `_get_active_vm()`.
+
+**Upgrade to 6.6.1, not 6.6.0.** Before 6.6.0, a coroutine failing inside a step silently ended the run (#1190) and a workflow in an imported file never ran (#1191). 6.6.0 broke long-running tools called from a step (#1194).

@@ -35,8 +35,6 @@ jobs:
         run: python -m ruff check --select E4,E7,E9,F src tests probes
 
       - name: Nodus check and tests
-        env:
-          NODUS_WORKFLOW_STORE_BACKEND: sqlite
         run: |
           nodus check workflows/research_task.nd
           nodus test tests/

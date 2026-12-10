@@ -40,15 +40,10 @@
 >    do was *satisfy the wait*. The refusal now covers only `checkpoint` with no
 >    payload, and the 5.5.0 changelog entry carries a correction note.
 >
-> **What changed in this repo as a result:** `src/policy.py` is deleted and
-> `src/runtime.py` imports `ApprovalPolicy.require_for_effects` from
-> nodus-approvals 0.2.0 (`requirements.txt` floors it at `>=0.2.0`). The
-> workaround in item 1 (`ResearchRuntime._resume_on_primed_vm`) and the
-> canonicalisation in item 5 (`_canonical_json`) are **still in place and still
-> correct**; they are now belt-and-braces rather than load-bearing, and can be
-> removed whenever someone wants to, once this project is on a nodus-lang release
-> that includes the fixes. Nothing here has shipped in a nodus-lang release yet —
-> all seven fixes are on `main` in `[Unreleased]`.
+> **What changed in this repo as a result:** every workaround is gone, as of the move to
+> nodus-lang 6.6.1 on 2026-12-09. Code and file names below that no longer exist
+> (`src/policy.py`, `_resume_on_primed_vm`, `_canonical_json`,
+> `probes/repro_v5_child_vm_tool_registry.py`) are in the git history.
 
 
 Repo: `C:\dev\claudecodenodus` (Nodus research agent). Written 2026-09-20 after

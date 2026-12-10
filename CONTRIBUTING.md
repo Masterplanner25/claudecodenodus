@@ -17,13 +17,12 @@ pip install -r requirements.txt ruff==0.17.6
 
 ```bash
 PYTHONPATH=. python -m pytest tests -q
-NODUS_WORKFLOW_STORE_BACKEND=sqlite nodus test tests/
+nodus test tests/
 nodus check workflows/research_task.nd
 ruff check --select E4,E7,E9,F src tests probes
 ```
 
-In PowerShell, set `$env:PYTHONPATH='.'` and `$env:NODUS_WORKFLOW_STORE_BACKEND='sqlite'`
-first. No test needs a key, Docker or the network, and one that tries the network fails.
+In PowerShell, set `$env:PYTHONPATH='.'` first. No test needs a key, Docker or the network, and one that tries the network fails.
 
 ## Rules worth knowing first
 
