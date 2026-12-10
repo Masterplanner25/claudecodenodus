@@ -2,10 +2,10 @@
 
 Repo: `C:\dev\claudecodenodus` — a Nodus-based autonomous research agent, built as
 a testbed for the question *can Claude Code work effectively in Nodus?* (see
-`README.md`). Started 2026-06-21, current as of **2026-09-23**.
-Nodus: **`nodus-lang 5.14.0`**.
+`README.md`). Started 2026-06-21, current as of **2026-12-09**.
+Nodus: **`nodus-lang 6.6.1`**.
 
-> Rewritten 2026-09-23. Earlier revisions of this file stacked dated blocks on top
+> Rewritten 2026-09-23, updated 2026-12-09. Earlier revisions of this file stacked dated blocks on top
 > of text that had stopped being true; the history now lives in the **Update log**
 > at the bottom and everything above it describes the repo as it stands.
 
@@ -17,11 +17,11 @@ Nodus: **`nodus-lang 5.14.0`**.
 
 | | |
 |---|---|
-| Suites | **Python 88/88**, **Nodus 15/15**, `nodus check` OK, `nodus check --staged` clean for the 6.0 flips |
+| Suites | **Python 153**, **Nodus 15**, both run by CI on every pull request (`test` is required on `master`) |
 | Control plane | Complete — fixed DAG, human-in-the-loop wait, durable cross-process resume, effect-gated approval, HTTP approval API |
 | Data plane | Complete — all five tools real and live-verified; no mocks remain |
 | Durability | Approvals, `@exactly_once` effect records, memory and workflow runs all persist per workspace |
-| Remaining | Upstream reporting (`docs/upstream-handoff.md`). Nothing is blocked. |
+| Remaining | Nothing is blocked. The five upstream reports (`docs/upstream-handoff.md`) are all fixed |
 
 The agent researches a question across three domains, drafts with an LLM, suspends
 for human review, replays the draft on rejection with the reviewer's feedback, and
@@ -62,11 +62,10 @@ Nodus decides *what happens next*; Python decides *whether it is allowed* and
 workflows/research_task.nd    the DAG (the Nodus test keeps its OWN inline copy —
                               tests/research_task_test.nd — and must be hand-synced)
 src/
-  runtime.py        ResearchRuntime: tool registration, start/resume, two-phase
-                    reject, cross-process resume, all _ext_* handlers
+  runtime.py        ResearchRuntime: tool registration, start/resume/reject,
+                    cross-process resume, all _ext_* handlers
   memory.py         SqliteMemoryStore (durable MemoryStore + tag index), topic_tags()
   approval_store.py FileApprovalStore (durable)
-  policy.py         require_for_effects()  ← candidate for upstreaming
   approval_api.py   ApprovalService + stdlib HTTP adapter
   web.py            HttpWebBackend / OfflineWebBackend
   sandbox.py        DockerCodeRunner / DisabledCodeRunner
@@ -74,13 +73,11 @@ src/
 extensions/<tool>/manifest.json   6: web_search, fetch_doc, run_code, write_file,
                                   notify, memory_recall (load-bearing: they drive
                                   registration and gating)
-tests/  test_runtime.py (14)   test_memory.py (17)      test_web.py (13)
-        test_sandbox.py (13)   test_approval_api.py (11) test_notify.py (11)
-        test_cross_process.py (6)  test_exactly_once.py (3)
-        research_task_test.nd (15 Nodus cases)
+tests/  test_runtime, test_memory, test_web, test_sandbox, test_approval_api, test_notify,
+        test_cross_process, test_exactly_once, test_two_processes (real ones),
+        test_security, research_task_test.nd (the Nodus suite)
 probes/ probe_checkpoint_replay.nd  probe_wait_resume.nd  probe_fetch_wiring.nd
         probe_xsession_recall.py            cross-session recall, two real processes
-        repro_v5_child_vm_tool_registry.py  upstream bug repro
 docs/   plan.md  upstream-handoff.md
 .nodus/learnings.md   running log of Nodus behaviour pinned down here (tracked;
                       the rest of .nodus/ is runtime state and is ignored)
@@ -91,13 +88,9 @@ docs/   plan.md  upstream-handoff.md
 ## How to run
 
 ```bash
-# syntax + the changes staged for the Nodus 6.0 major
-venv/Scripts/nodus check workflows/research_task.nd
-venv/Scripts/nodus check --staged workflows/research_task.nd
-
-# suites — both hermetic: no network, no Docker, no API key needed
-PYTHONPATH=. venv/Scripts/python -m pytest tests/ -q                 # 88
-NODUS_WORKFLOW_STORE_BACKEND=sqlite venv/Scripts/nodus test tests/   # 15
+nodus check workflows/research_task.nd
+PYTHONPATH=. python -m pytest tests -q     # no network, Docker or API key needed
+nodus test tests/
 
 # the agent, by hand
 PYTHONPATH=. venv/Scripts/python -m src.approval_api   # http://127.0.0.1:8000
@@ -109,10 +102,6 @@ PYTHONPATH=. venv/Scripts/python -m src.approval_api   # http://127.0.0.1:8000
 PYTHONPATH=. venv/Scripts/python probes/probe_xsession_recall.py <workspace> a
 PYTHONPATH=. venv/Scripts/python probes/probe_xsession_recall.py <workspace> b
 ```
-
-`src/runtime.py` selects the SQLite workflow store itself; **CLI runs do not go
-through it**, so set `NODUS_WORKFLOW_STORE_BACKEND=sqlite` in the shell for
-`nodus test` / `nodus run` or they write to the JSON store and warn.
 
 Optional env for the real data plane: `ANTHROPIC_API_KEY` (live synthesis; default
 model `claude-opus-4-8`, override `RESEARCH_LLM_MODEL`), `OPENAI_API_KEY`,
@@ -128,22 +117,14 @@ model `claude-opus-4-8`, override `RESEARCH_LLM_MODEL`), `OPENAI_API_KEY`,
    and its `import`s from persisted source, but the rehydrating process must
    re-supply tools, the LLM client, effect handlers, and **durable** stores
    (approval, effect, memory). `ResearchRuntime.__init__` does all of this.
-2. **Resume on a primed VM, through the runner.** `vm.builtin_resume_workflow`
-   diverts a rebuild onto a child VM that inherits neither `tool_registry` nor the
-   injected `effect_store` (v5 #328), and `tool.call` then fails *soft* — a publish
-   reports success having written nothing. `_resume_on_primed_vm` calls
-   `vm.resolve_workflow_runner().resume_workflow(...)` directly instead.
-3. **Rejection is two-phase** (v5 #482): satisfy the wait with `approved: false`
-   (every post-wait step gates its side effects on that payload and no-ops), *then*
-   roll back to `before_draft` with the feedback. A checkpoint rollback while the
-   run is still waiting is refused.
-4. **Anything identity-bearing must be canonicalised.** Step results rehydrated from
-   the run store come back key-sorted while live maps keep insertion order, and
-   `std:json.stringify` has no canonical mode — so a string derived from a prior
-   step differs after a restart. `_canonical_json` handles the analysis and prior
-   blocks, which feed the draft, which is the `@exactly_once` publish key.
+2. **Start the workflow from `fn main()`** (`_start_program`). A resume runs the rest of the
+   stored program again, and Nodus refuses one that would repeat a host call.
+3. **The draft is part of the `@exactly_once` publish key**, so whatever feeds it has to come
+   out the same in another process. `tests/test_two_processes.py` checks that.
+4. **Three things come from strangers**: a session id, the HTTP request it came in, and the
+   URLs in search results. `SECURITY.md` says what each may not do.
 5. **`tests/research_task_test.nd` holds its own copy of the workflow.** Any DAG
-   change must be mirrored there by hand.
+   change must be mirrored there by hand; a test compares the two.
 6. **All `_init_*` globals must be supplied in both paths** — `start()` and
    `_prime_resume_vm()` — or module load fails.
 
@@ -151,21 +132,25 @@ model `claude-opus-4-8`, override `RESEARCH_LLM_MODEL`), `OPENAI_API_KEY`,
 
 ## What's left
 
-**Upstream reporting** — five items with verified repros in `docs/upstream-handoff.md`:
-the child-VM `tool_registry`/`effect_store` gap, the stranded-runs vs `migrate-store`
-mismatch, the #482 reject-and-revise recipe, `ApprovalPolicy.require_for_effects`
-(PR-ready; still absent from `nodus-approvals` 0.1.0), and the key-order/canonical-JSON
-issue. None of these block the repo — workarounds ship for all of them.
+Nothing required. **The approval API forgets its runs when it restarts**: a waiting run
+survives on disk and `ResearchRuntime.resume` can finish it, but `GET /approvals` does not
+list it. Live model calls have not been re-tested since the move to nodus-lang 6.6.1.
 
-**Optional directions**, none required by the plan: swap `topic_tags()` for
-LLM-extracted canonical topics; expose memory recall through the HTTP API; take the
-6.0 upgrade when it lands (`nodus check --staged` is clean today).
+Optional: swap `topic_tags()` for LLM-extracted canonical topics; expose memory recall
+through the HTTP API.
 
 ---
 
 ## Update log
 
 Newest first. Each entry is what changed and, where it matters, why.
+
+### 2026-12-09 — security fixes, CI, and Nodus 6.6.1
+- Three holes closed (PR #1): a session id could write outside the workspace, a web page
+  could approve drafts, and a search result could point the agent at private addresses.
+- CI, branch protection, MIT license, CONTRIBUTING, SECURITY.
+- Nodus 5.14.0 → 6.6.1, and every workaround for it removed (PR #2): two-phase rejection,
+  resuming through the runner, canonical JSON, the store setting, `_prime_vm`.
 
 ### 2026-09-22 — `src/memory.py`: durable tag-indexed memory + cross-session recall
 Python 88/88 (+17), Nodus 15/15 (+3). The last open item from the original plan.

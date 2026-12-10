@@ -12,14 +12,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-# Workflow run store: SQLite (crash-safe; the Nodus 6.0 default) rather than
-# the file-backed JSON store that 5.x still defaults to.  Durable
-# human-in-the-loop resume is this host's whole point, so choose explicitly —
-# an unchosen backend is exactly what the 6.0 flip strands runs on (#174).
-# Must be set before the first workflow runner is created; honours an
-# explicit override from the environment.
-os.environ.setdefault("NODUS_WORKFLOW_STORE_BACKEND", "sqlite")
-
 from nodus.runtime.embedding import NodusRuntime
 from nodus.orchestration.task_graph import get_registered_vm
 from nodus_approvals import ApprovalGate, ApprovalPolicy
@@ -182,8 +174,6 @@ class ResearchRuntime:
         # the runtime builds (start AND the primed cross-process resume VM).
         self._runtime.set_effect_store(self._effect_store)
 
-        # Cache workflow source so vm.source_code can be set before run_workflow runs.
-        # This lets _rebuild_workflow_graph find the source across run_source boundaries.
         with open(WORKFLOWS_DIR / "research_task.nd", encoding="utf-8") as _f:
             self._workflow_source_code = _f.read()
 
@@ -193,12 +183,6 @@ class ResearchRuntime:
             lambda r: self._last_result.update({"value": r}),
             arity=1,
         )
-        self._runtime.register_function(
-            "_prime_vm",
-            lambda: self._runtime._get_active_vm().__setattr__("source_code", self._workflow_source_code),
-            arity=0,
-        )
-
         self._register_tools()
 
     def _register_tools(self) -> None:
@@ -246,8 +230,16 @@ class ResearchRuntime:
             raise RuntimeError(f"Nodus error: {err.get('message', result)}")
         return self._last_result.get("value", {})
 
-    def _workflow_source(self, driver: str) -> str:
-        return self._workflow_source_code + "\n_prime_vm()\n" + driver
+    def _start_program(self) -> str:
+        """The workflow, and a ``main`` that runs it.
+
+        In ``main``, because Nodus stores this source with the run and rebuilds it to
+        resume: it runs the top level again and skips ``main``.
+        """
+        return (
+            self._workflow_source_code
+            + "\nfn main() {\n    _capture(run_workflow(research_task))\n}\n\nmain()\n"
+        )
 
     @staticmethod
     def _initial_globals(question: str, session_id: str) -> dict:
@@ -280,8 +272,7 @@ class ResearchRuntime:
                 "session_id must be letters, digits, '-' and '_', starting with a letter "
                 f"or digit, 128 at most: {session_id!r}"
             )
-        source = self._workflow_source("_capture(run_workflow(research_task))")
-        return self._run(source, self._initial_globals(question, session_id))
+        return self._run(self._start_program(), self._initial_globals(question, session_id))
 
     def resume(self, run_id: str, payload: dict) -> dict:
         """Resume a waiting run with an approval payload.
@@ -289,111 +280,46 @@ class ResearchRuntime:
         Pass ``{"approved": True}`` to proceed to publish, or use
         ``resume_with_feedback`` to replay the draft from its checkpoint.
 
-        Works both in-process (fast path: reuse the start VM) and cross-process
-        (prime a fresh VM and let the framework rebuild the graph).
+        Works in the process that started the run and in any other.
         """
-        return self._resume_on_vm(run_id, None, payload)
+        return self._resume(run_id, None, payload)
 
     def resume_with_feedback(self, run_id: str, feedback: str) -> dict:
-        """Reject the draft and replay from the 'before_draft' checkpoint with feedback."""
-        return self._reject_and_replay(run_id, feedback, self._resume_on_vm)
-
-    def _reject_and_replay(self, run_id: str, feedback: str, resume) -> dict:
-        """Two-phase rejection, as Nodus v5 requires (#482).
-
-        A checkpoint rollback on a run that is *waiting* is refused in v5: the
-        rollback would re-enter ``review``, re-arm the wait and drop the payload.
-        So a rejection is (1) satisfy the wait with ``approved: false`` — the
-        run completes with ``publish`` gated off, no side effects — then (2) roll
-        back to ``before_draft`` carrying the feedback, which replays the draft
-        and re-suspends at ``review``.  Both phases go through ``resume`` so the
-        in-process and fresh-process paths behave identically.
-        """
-        rejected = resume(run_id, None, {"approved": False, "feedback": feedback})
-        if isinstance(rejected, dict) and rejected.get("ok") is False:
-            return rejected
-        return resume(run_id, "before_draft", {"feedback": feedback})
+        """Reject the draft: replay it from ``before_draft`` with *feedback*, and wait again."""
+        return self._resume(run_id, "before_draft", {"feedback": feedback})
 
     def resume_in_fresh_process(self, run_id: str, payload: dict, *, checkpoint: str | None = None) -> dict:
         """Resume a persisted run as if from a brand-new process.
 
-        Always primes a fresh VM (ignoring the in-memory task-graph registry), so
-        the framework's ``_rebuild_workflow_graph`` runs and re-binds the
-        workflow's ``import`` statements — the durable human-in-the-loop path: a
-        person approves a draft hours later, in a different process or machine.
+        Never uses the VM that started the run, even if this process has it, so Nodus
+        rebuilds the workflow from the stored run: a person approves a draft hours
+        later, in a different process or on a different machine.
 
-        Requirements the *host* must satisfy (not reconstructable from workflow
-        source): tools and the LLM client must be re-supplied — done by
-        ``ResearchRuntime.__init__`` — and any gated tool needs a durable
-        approval store (the default ``FileApprovalStore``) so an approval
-        recorded elsewhere is visible here.
+        What a rebuild cannot recover is the *host's* state. The tools, the LLM client
+        and the stores have to be supplied again, which ``ResearchRuntime.__init__``
+        does, and a gated tool needs a durable approval store (the default
+        ``FileApprovalStore``) so an approval recorded elsewhere is visible here.
         """
-        if checkpoint is not None and "feedback" in payload:
-            return self._reject_and_replay(run_id, payload["feedback"], self._resume_fresh)
-        return self._resume_fresh(run_id, checkpoint, payload)
+        return self._resume(run_id, checkpoint, payload, vm=self._prime_resume_vm())
 
-    def _resume_fresh(self, run_id: str, checkpoint: str | None, payload: dict) -> dict:
-        vm = self._prime_resume_vm()
-        raw = self._resume_on_primed_vm(vm, run_id, checkpoint, payload)
-        return self._runtime._to_host_value(raw)
-
-    @staticmethod
-    def _resume_on_primed_vm(vm, run_id: str, checkpoint: str | None, payload: dict):
-        """Resume ``run_id`` with the rebuild targeting *this* primed VM.
-
-        Nodus v5's ``builtin_resume_workflow`` routes a rebuild away from any VM
-        that has a program loaded (``_resume_target_vm``, #328) onto a child VM
-        that inherits host globals and builtins — but **not** ``tool_registry``
-        nor the injected ``effect_store`` (it gets a fresh per-VM one).
-        On that child, ``tool.call`` fails soft with ``tool_not_found`` and the
-        resumed ``publish`` silently does nothing.  A primed VM has *finished*
-        its program (``_prime_vm()`` is its last statement), so there is no
-        continuation to clobber; hand it to the runner directly, exactly as the
-        builtin does for a bare VM, and the tools stay bound.
-        """
-        return vm.resolve_workflow_runner().resume_workflow(
-            vm, run_id, checkpoint,
-            resume_payload=payload,
-            rebuild_graph=vm._rebuild_workflow_graph,
-        )
+    def _resume(self, run_id: str, checkpoint: str | None, payload: dict, *, vm=None) -> dict:
+        if vm is None:
+            # The VM that started it, when that was this process.
+            vm = get_registered_vm(run_id) or self._prime_resume_vm()
+        return self._runtime._to_host_value(vm.builtin_resume_workflow(run_id, checkpoint, payload))
 
     def _prime_resume_vm(self):
-        """Build a fresh VM with the workflow's imports + this host's tools bound.
+        """A VM with this host's tools and the workflow's globals, to resume on.
 
-        Runs the workflow *declarations* (no ``run_workflow`` — so nothing starts)
-        through ``run_source``; the resulting VM has ``tool``/``mem``/``json``
-        bound and the tool registry attached.  ``builtin_resume_workflow`` called
-        on this VM triggers the framework rebuild because it differs from the
-        run's originally-registered VM.
+        Runs the workflow's *declarations*, so nothing starts.
         """
-        self._runtime.run_source(
-            self._workflow_source_code + "\n_prime_vm()\n",
-            initial_globals=self._initial_globals("", ""),
+        result = self._runtime.run_source(
+            self._workflow_source_code, initial_globals=self._initial_globals("", ""),
         )
-        vm = self._runtime._get_active_vm()
-        if vm is None:
-            raise RuntimeError("Failed to prime a VM for cross-process resume.")
+        vm = self._runtime.active_vm()
+        if not result["ok"] or vm is None:
+            raise RuntimeError(f"could not load the workflow to resume it: {result.get('error')}")
         return vm
-
-    def _resume_on_vm(self, run_id: str, checkpoint: str | None, payload: dict) -> dict:
-        """Resume a workflow run, in-process or cross-process.
-
-        Fast path (in-process): the VM that started the run is still in the
-        task-graph registry, with imports already bound — reuse it directly.
-
-        Fallback (cross-process / VM evicted): no registered VM, so prime a fresh
-        one and let ``builtin_resume_workflow`` rebuild the graph (v4.0.7+
-        rebuilds through the module-load path, which re-binds the workflow's imports).  (This
-        used to be impossible: the pre-4.0.7 rebuild path used ``compile_only``,
-        which was import-blind, so the rebuilt VM lacked ``tool``/``mem``/``json``.)
-        """
-        vm = get_registered_vm(run_id)
-        if vm is None:
-            vm = self._prime_resume_vm()
-            raw = self._resume_on_primed_vm(vm, run_id, checkpoint, payload)
-        else:
-            raw = vm.builtin_resume_workflow(run_id, checkpoint, payload)
-        return self._runtime._to_host_value(raw)
 
     def gate_approve(self, request_id: str, approver_id: str = "human") -> None:
         """Approve a pending gate request (for gated tools called during publish)."""
@@ -503,23 +429,6 @@ _SYNTH_SYSTEM = (
 )
 
 
-def _canonical_json(text: str) -> str:
-    """Re-serialise a JSON document with sorted keys and fixed separators.
-
-    Step results rehydrated from the workflow store come back key-sorted (the
-    store persists with ``sort_keys=True``), while a live run's maps keep
-    insertion order, and ``std:json.stringify`` has no canonical mode.  The
-    draft embeds the analysis, and the draft is part of ``publish_once``'s
-    idempotency key — so the same findings must serialise to the same bytes
-    in the original process and in a rehydrated one.  Non-JSON input is
-    returned unchanged.
-    """
-    try:
-        return json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    except (TypeError, ValueError):
-        return text
-
-
 def _ext_synthesize(args: dict, *, llm_client=None) -> dict:
     """Produce a research draft from gathered findings.
 
@@ -528,11 +437,10 @@ def _ext_synthesize(args: dict, *, llm_client=None) -> dict:
     tested — without credentials.  Returns ``{"draft": <markdown>}``.
     """
     question = args.get("question", "")
-    analysis = _canonical_json(args.get("analysis", ""))
+    analysis = args.get("analysis", "")
     feedback = args.get("feedback", "") or ""
-    # Recalled work from earlier sessions on the same topic.  Canonicalised
-    # for the same reason as the analysis: the draft is an idempotency key.
-    prior = _canonical_json(args.get("prior", "") or "")
+    # Recalled work from earlier sessions on the same topic.
+    prior = args.get("prior", "") or ""
     prior_block = f"Prior research on this topic:\n{prior}\n\n" if prior and prior not in ("[]", '""') else ""
 
     if llm_client is None:

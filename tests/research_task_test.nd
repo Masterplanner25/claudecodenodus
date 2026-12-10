@@ -169,10 +169,9 @@ workflow research_task {
     }
 
     step publish after review {
-        // The approval payload that satisfied `review`'s wait lands here (v5:
-        // a checkpoint rollback on a *waiting* run is refused, so a rejection
-        // first satisfies the wait with approved=false, then rolls back to
-        // "before_draft"). Gate every side effect on an explicit approval.
+        // The approval payload that satisfied `review`'s wait lands here. A rejection
+        // replays from "before_draft" and never gets this far, but a side effect
+        // still needs an explicit approval, not just any payload.
         let approval = workflow_resume_payload()
         let approved = false
         if (approval != nil) {
@@ -190,12 +189,8 @@ workflow research_task {
     }
 }
 
-// Two-phase rejection (Nodus v5, #482): a checkpoint rollback on a *waiting*
-// run is refused, so first satisfy the wait with approved=false (publish is
-// gated off), then roll back to "before_draft" carrying the feedback.
-// Mirrors ResearchRuntime._reject_and_replay in src/runtime.py.
+// What ResearchRuntime.resume_with_feedback does.
 fn reject_draft(gid, feedback) {
-    let _rejected = resume_workflow(gid, {"approved": false, "feedback": feedback})
     return resume_workflow(gid, "before_draft", {"feedback": feedback})
 }
 

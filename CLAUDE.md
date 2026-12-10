@@ -7,7 +7,7 @@ in `README.md`; design in `docs/plan.md`; the rules for changes in `CONTRIBUTING
 ```bash
 pip install -r requirements.txt
 PYTHONPATH=. python -m pytest tests -q
-NODUS_WORKFLOW_STORE_BACKEND=sqlite nodus test tests/
+nodus test tests/
 ```
 
 For the language, use the Nodus skill or
@@ -24,6 +24,8 @@ this file: the last set was for 5.14.0, and several had stopped being true.
 - **A host's state is not rebuilt on resume.** A resuming process re-supplies the tools, the
   LLM client and the stores; `ResearchRuntime.__init__` does. All the `_init_*` globals have
   to be supplied by `start()` and by `_prime_resume_vm()`.
+- **Start the workflow from `fn main()`**, as `_start_program()` does. A resume runs the rest of
+  the program again, and Nodus refuses one that would repeat a host call.
 - **The draft is part of the `@exactly_once` publish key**, so whatever feeds it has to come
   out the same in another process.
 - **Three things come from strangers**: a session id and the request it came in (HTTP), and

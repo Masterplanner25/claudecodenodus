@@ -100,7 +100,7 @@ rehydrating process must re-supply them, and `ResearchRuntime.__init__` does.
 - `workflows/research_task.nd` — the research DAG
 - `src/`
   - `runtime.py` — `ResearchRuntime`: NodusRuntime lifecycle, tool
-    registration, start / resume / two-phase reject, cross-process resume
+    registration, start / resume / reject, cross-process resume
   - `web.py`, `sandbox.py`, `notify.py` — real tool implementations
     (each with an offline / disabled variant for hermetic tests)
   - `memory.py` — `SqliteMemoryStore`: durable Nodus `MemoryStore` + tag index,
@@ -113,7 +113,6 @@ rehydrating process must re-supply them, and `ResearchRuntime.__init__` does.
 - `tests/` — Python integration suites (`pytest`) and the Nodus suite
   (`research_task_test.nd`, which carries its own inline copy of the workflow)
 - `probes/` — small `.nd` / `.py` scripts that pin down runtime behaviour;
-  `repro_v5_child_vm_tool_registry.py` is an upstream bug repro and
   `probe_xsession_recall.py` drives cross-session recall across two real processes
 - `docs/plan.md` — design; `docs/upstream-handoff.md` — findings to report
 - `.nodus/learnings.md` — running log of Nodus behaviour pinned down during
@@ -146,7 +145,6 @@ Optional, for the real data plane:
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` | search providers; unset → keyless Wikipedia |
 | `RESEARCH_NOTIFY_CHANNEL` / `RESEARCH_NOTIFY_TARGET` | `console` (default), `webhook`, `slack`, `email` |
 | `RESEARCH_SMTP_*` | `HOST`, `PORT`, `USER`, `PASS`, `FROM` for the email channel |
-| `NODUS_WORKFLOW_STORE_BACKEND` | set to `sqlite` for CLI runs (`nodus test` / `nodus run`); the Python host sets it itself |
 
 `run_code` needs a Docker daemon; without one it fails soft and the workflow
 continues. `.env` is gitignored — load it into your shell however you prefer.
@@ -158,7 +156,6 @@ continues. `.env` is gitignored — load it into your shell however you prefer.
 .\venv\Scripts\nodus check workflows\research_task.nd
 
 # Nodus suite
-$env:NODUS_WORKFLOW_STORE_BACKEND='sqlite'
 .\venv\Scripts\nodus test tests\
 
 # Python suites (no network, no Docker, no API key needed)
@@ -186,19 +183,17 @@ one showed up.
 - **Cross-process resume dropped workflow imports** (Nodus 4.0.x) — the
   rehydrated VM lacked `tool`/`mem`/`json`. Fixed upstream in 4.0.7 (#285 /
   #286); this repo verified the fix with a genuine two-OS-process resume.
-- **Nodus 5 refuses a checkpoint rollback on a waiting run** (#482) — the
-  documented 4.x reject-and-revise pattern silently stopped working; the
-  two-phase replacement is implemented here and proposed for the docs.
+- **Nodus 5 refuses a checkpoint rollback on a waiting run** (#482) — the documented 4.x reject-and-revise pattern silently stopped working. Reported
+  here as a docs gap; fixed upstream as a bug, so one call works again.
 - **Nodus 5 resumes on a child VM without `tool_registry`** (#328) — a resumed
-  step's `tool.call` fails soft and the run reports success. Repro in
-  `probes/`, workaround in `src/runtime.py`.
-- **Store migration and the stranded-runs warning disagree** — one age-filters,
-  the other doesn't, so old JSON runs can never be migrated and the warning
-  becomes a hard error at 6.0.
-- **Rehydrated step results are key-sorted** and `json.stringify` has no canonical
-  mode, so strings derived from a prior step differ after a restart — found when
+  step's `tool.call` fails soft and the run reports success.
+- **Store migration and the stranded-runs warning disagreed** — one age-filtered,
+  the other didn't, so old JSON runs could never be migrated and the warning
+  would have become a hard error at 6.0.
+- **Rehydrated step results were key-sorted** and `json.stringify` has no canonical
+  mode, so strings derived from a prior step differed after a restart — found when
   an exactly-once key built from the draft re-fired on a replay.
-- `ApprovalPolicy.require_for_effects` — effect-based gating, PR-ready.
+- `ApprovalPolicy.require_for_effects` — effect-based gating, now in nodus-approvals.
 
 All of these, with file:line evidence and repros, are in
 `docs/upstream-handoff.md`. The language-level traps that bit during

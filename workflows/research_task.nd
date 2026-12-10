@@ -140,10 +140,9 @@ workflow research_task {
     }
 
     step publish after review {
-        // The approval payload that satisfied `review`'s wait lands here (v5:
-        // a checkpoint rollback on a *waiting* run is refused, so a rejection
-        // first satisfies the wait with approved=false, then rolls back to
-        // "before_draft"). Gate every side effect on an explicit approval.
+        // The approval payload that satisfied `review`'s wait lands here. A rejection
+        // replays from "before_draft" and never gets this far, but a side effect
+        // still needs an explicit approval, not just any payload.
         let approval = workflow_resume_payload()
         let approved = false
         if (approval != nil) {
