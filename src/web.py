@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import hashlib
 import html
+import ipaddress
 import os
 import re
+import socket
 import urllib.parse
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -36,6 +38,9 @@ DEFAULT_USER_AGENT = (
     "ResearchAgent/1.0 (+https://github.com/Masterplanner25/Nodus; autonomous research agent)"
 )
 DEFAULT_MAX_CHARS = 10_000
+# A page is reduced to a few thousand characters, so there is no reason to hold more.
+MAX_PAGE_BYTES = 5_000_000
+MAX_REDIRECTS = 5
 
 
 def _sha256(text: str) -> str:
@@ -211,6 +216,36 @@ def _search_wikipedia(client: httpx.Client, query: str, max_results: int) -> lis
     return results
 
 
+class BlockedURL(ValueError):
+    """A URL the agent may not fetch."""
+
+
+def _resolve(host: str, port: int) -> list[str]:
+    """Every address *host* resolves to."""
+    return [str(info[4][0]) for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+
+
+def _check_public(url: str) -> None:
+    """Refuse a URL that is not on the public internet.
+
+    The URLs fetched come from search results, so a stranger chooses them. Without
+    this, one could have the agent read a service on this machine or network (this
+    project's own approval API, a router, a cloud metadata endpoint) into a draft.
+
+    Checked on the name, just before connecting, so a name that changes its answer
+    in between is not caught.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise BlockedURL(f"not an http(s) URL: {url!r}")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    for address in _resolve(parts.hostname, port):
+        ip = ipaddress.ip_address(address.split("%")[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global or ip.is_multicast:
+            raise BlockedURL(f"{parts.hostname!r} is not a public address ({ip})")
+
+
 class HttpWebBackend:
     """Network-backed ``search`` / ``fetch`` for the web tools.
 
@@ -258,13 +293,11 @@ class HttpWebBackend:
 
     def fetch(self, url: str, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
         max_chars = int(max_chars)
-        resp = self._client.get(url)
-        resp.raise_for_status()
-        content_type = resp.headers.get("content-type", "")
+        content_type, page = self._get(url)
         if "html" in content_type or content_type == "":
-            title, text = html_to_text(resp.text)
+            title, text = html_to_text(page)
         else:
-            title, text = "", resp.text
+            title, text = "", page
         if not title:
             title = url
         if max_chars > 0 and len(text) > max_chars:
@@ -275,6 +308,27 @@ class HttpWebBackend:
             "fetched_at": _now_iso(),
             "content_hash": _sha256(text),
         }
+
+    def _get(self, url: str) -> tuple[str, str]:
+        """``(content type, text)`` of *url*, checking it and every redirect."""
+        for _ in range(MAX_REDIRECTS + 1):
+            _check_public(url)
+            with self._client.stream("GET", url, follow_redirects=False) as resp:
+                if resp.has_redirect_location:
+                    url = str(resp.url.join(resp.headers["location"]))
+                    continue
+                resp.raise_for_status()
+                body = bytearray()
+                for chunk in resp.iter_bytes():
+                    body += chunk
+                    if len(body) >= MAX_PAGE_BYTES:
+                        break
+                try:
+                    text = bytes(body[:MAX_PAGE_BYTES]).decode(resp.charset_encoding or "utf-8", "replace")
+                except LookupError:  # a charset Python does not know
+                    text = bytes(body[:MAX_PAGE_BYTES]).decode("utf-8", "replace")
+                return resp.headers.get("content-type", ""), text
+        raise BlockedURL(f"more than {MAX_REDIRECTS} redirects")
 
     def close(self) -> None:
         if self._owns_client:

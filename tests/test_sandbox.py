@@ -8,7 +8,6 @@ from __future__ import annotations
 import subprocess
 from types import SimpleNamespace
 
-import pytest
 
 from src.sandbox import DockerCodeRunner, DisabledCodeRunner
 from src.runtime import _ext_run_code

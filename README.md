@@ -7,7 +7,7 @@ A repo that tests a simple question:
 This is not primarily a product repo. It is an evaluation repo for the Nodus
 language, runtime, workflow model, and the Claude-Code-facing developer
 experience. It is the Claude Code counterpart of
-[`codexnodus`](../codexnodus) (the same question, asked of Codex); the two repos
+`codexnodus` (the same question, asked of Codex); the two repos
 build different vertical slices so the findings cover more of the ecosystem.
 
 The vertical slice here is an **autonomous research agent**, where:
@@ -106,8 +106,8 @@ rehydrating process must re-supply them, and `ResearchRuntime.__init__` does.
   - `memory.py` — `SqliteMemoryStore`: durable Nodus `MemoryStore` + tag index,
     cross-session recall, and the deterministic `topic_tags()` heuristic
   - `approval_store.py` — durable `FileApprovalStore`
-  - `policy.py` — `require_for_effects()` (candidate for upstreaming)
-  - `approval_api.py` — `ApprovalService` + stdlib `http.server` adapter
+  - `approval_api.py` — `ApprovalService` + stdlib `http.server` adapter. No login: it
+    listens on loopback and refuses requests from web pages ([SECURITY.md](SECURITY.md))
 - `extensions/<tool>/manifest.json` — tool contracts; load-bearing for
   registration and gating
 - `tests/` — Python integration suites (`pytest`) and the Nodus suite
@@ -124,9 +124,11 @@ rehydrating process must re-supply them, and `ResearchRuntime.__init__` does.
 
 ## Local Setup
 
-Requires Python 3.10+ (developed on 3.11) and Nodus **5.14.0** or later.
+Requires Python 3.11 or newer and Nodus **6.6.1** or newer.
 
 ```powershell
+git clone https://github.com/Masterplanner25/claudecodenodus.git
+cd claudecodenodus
 python -m venv venv
 .\venv\Scripts\python -m pip install -U pip
 .\venv\Scripts\python -m pip install -r requirements.txt
@@ -139,8 +141,8 @@ Optional, for the real data plane:
 
 | Variable | Purpose |
 |---|---|
-| `ANTHROPIC_API_KEY` | live LLM synthesis (default model `claude-opus-4-8`; `RESEARCH_LLM_MODEL` overrides). Unset → deterministic offline draft |
-| `OPENAI_API_KEY` | failover LLM (`RESEARCH_OPENAI_MODEL`) |
+| `ANTHROPIC_API_KEY` | live LLM synthesis, with `pip install "nodus-llm[anthropic]"` (default model `claude-opus-4-8`; `RESEARCH_LLM_MODEL` overrides). Unset → deterministic offline draft |
+| `OPENAI_API_KEY` | failover LLM, with `pip install "nodus-llm[openai]"` (`RESEARCH_OPENAI_MODEL`) |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` | search providers; unset → keyless Wikipedia |
 | `RESEARCH_NOTIFY_CHANNEL` / `RESEARCH_NOTIFY_TARGET` | `console` (default), `webhook`, `slack`, `email` |
 | `RESEARCH_SMTP_*` | `HOST`, `PORT`, `USER`, `PASS`, `FROM` for the email channel |
@@ -152,21 +154,19 @@ continues. `.env` is gitignored — load it into your shell however you prefer.
 ## Verification
 
 ```powershell
-# workflow syntax + the changes staged for the Nodus 6.0 major
+# workflow syntax
 .\venv\Scripts\nodus check workflows\research_task.nd
-.\venv\Scripts\nodus check --staged workflows\research_task.nd
 
-# Nodus suite (15 tests)
+# Nodus suite
 $env:NODUS_WORKFLOW_STORE_BACKEND='sqlite'
 .\venv\Scripts\nodus test tests\
 
-# Python suites (88 tests; hermetic — no network, no Docker, no API key needed)
+# Python suites (no network, no Docker, no API key needed)
 $env:PYTHONPATH='.'
 .\venv\Scripts\python -m pytest tests\ -q
 ```
 
-As of 2026-09-22, on `nodus-lang 5.14.0`, the repo passes: workflow check,
-staged-6.0 check, `15/15` Nodus tests, `88/88` Python tests.
+CI runs all of these on every pull request, against the latest nodus-lang on PyPI.
 
 To drive the agent by hand:
 
@@ -180,7 +180,8 @@ $env:PYTHONPATH='.'
 
 ## Findings That Flow Upstream
 
-The point of the repo. Notable so far:
+The point of the repo. All of the ones below are fixed upstream; the notes say how each
+one showed up.
 
 - **Cross-process resume dropped workflow imports** (Nodus 4.0.x) — the
   rehydrated VM lacked `tool`/`mem`/`json`. Fixed upstream in 4.0.7 (#285 /
@@ -232,3 +233,8 @@ itself is ever "finished".
 - a feedback loop from real Claude Code use back into the Nodus ecosystem
 
 The purpose stays the same even as the slice evolves.
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) to report a
+vulnerability. MIT, see [LICENSE](LICENSE).

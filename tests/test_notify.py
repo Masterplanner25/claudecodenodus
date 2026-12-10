@@ -5,7 +5,6 @@ Network paths are mocked with ``httpx.MockTransport`` so these stay hermetic.
 from __future__ import annotations
 
 import httpx
-import pytest
 
 from src.notify import HttpNotifier, ConsoleNotifier
 from src.runtime import _ext_notify

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  # `test` is the required status check on `master`. Rename the job and the
+  # protection rule has to change with it, or every PR waits forever.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # actions/checkout v4.3.1
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # actions/setup-python v5.6.0
+        with:
+          # The last one listed becomes `python`. 3.11 is the floor: nodus-retry,
+          # nodus-llm and nodus-approvals need it.
+          python-version: |
+            3.13
+            3.12
+            3.11
+
+      # From PyPI, exactly as the README tells a reader to install it. A
+      # nodus-lang or companion release that breaks the agent shows up here.
+      - name: Install
+        run: python -m pip install -r requirements.txt ruff==0.17.6
+
+      - name: Ruff
+        run: python -m ruff check --select E4,E7,E9,F src tests probes
+
+      - name: Nodus check and tests
+        env:
+          NODUS_WORKFLOW_STORE_BACKEND: sqlite
+        run: |
+          nodus check workflows/research_task.nd
+          nodus test tests/
+
+      - name: Pytest (3.11, 3.12, 3.13)
+        env:
+          PYTHONPATH: "."
+        run: |
+          for v in 3.11 3.12 3.13; do
+            python$v -m pip install --quiet -r requirements.txt
+            python$v -m pytest tests -q
+          done
+
+      # Two real processes: the second recalls what the first published.
+      - name: Cross-session recall probe
+        env:
+          PYTHONPATH: "."
+        run: |
+          ws="$(mktemp -d)"
+          python probes/probe_xsession_recall.py "$ws" a
+          python probes/probe_xsession_recall.py "$ws" b | tee out.txt
+          grep -qF "B recalled 1: ['research/sess-a/final']" out.txt

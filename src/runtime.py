@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -27,14 +28,17 @@ from nodus_retry import SqliteEffectStore
 
 from src.approval_store import FileApprovalStore
 from src.memory import SqliteMemoryStore, topic_tags
-from src.web import HttpWebBackend, OfflineWebBackend, build_web_backend
-from src.sandbox import DockerCodeRunner, build_code_runner
-from src.notify import HttpNotifier, ConsoleNotifier, build_notifier
+from src.web import OfflineWebBackend, build_web_backend
+from src.sandbox import build_code_runner
+from src.notify import build_notifier
 
 WORKFLOWS_DIR = Path(__file__).parent.parent / "workflows"
 EXTENSIONS_DIR = Path(__file__).parent.parent / "extensions"
 
 GATED_EFFECTS = frozenset({"fs.write", "network.write"})
+
+# A session id becomes a directory name under the workspace's output/.
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 # Sentinel: build the LLM client from the environment unless the caller passes one
 # explicitly (including ``None`` to force the offline deterministic draft).
@@ -169,7 +173,8 @@ class ResearchRuntime:
             project_root=str(Path(__file__).parent.parent),
             max_steps=None,
             timeout_ms=None,
-            allow_network=True,
+            # Tools reach the network and Docker from Python. The workflow does neither.
+            allow_network=False,
             allow_subprocess=False,
             memory_store=self._memory_store,
         )
@@ -265,7 +270,16 @@ class ResearchRuntime:
         }
 
     def start(self, question: str, session_id: str) -> dict:
-        """Start a new research workflow. Returns the run result (status=waiting after draft)."""
+        """Start a new research workflow. Returns the run result (status=waiting after draft).
+
+        Raises ``ValueError`` for a *session_id* that is not a plain name: it names
+        the output directory, and it can come from an HTTP request.
+        """
+        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
+            raise ValueError(
+                "session_id must be letters, digits, '-' and '_', starting with a letter "
+                f"or digit, 128 at most: {session_id!r}"
+            )
         source = self._workflow_source("_capture(run_workflow(research_task))")
         return self._run(source, self._initial_globals(question, session_id))
 
@@ -559,7 +573,12 @@ def _ext_synthesize(args: dict, *, llm_client=None) -> dict:
 def _ext_write_file(args: dict, *, workspace: Path) -> dict:
     rel_path = args.get("path", "output/result.md")
     content = args.get("content", "")
-    full_path = workspace / rel_path
+    # The output directory, not the workspace: that also holds the approval,
+    # effect and memory stores, and a write there could forge an approval.
+    output = (workspace / "output").resolve()
+    full_path = (workspace / rel_path).resolve()
+    if output not in full_path.parents:
+        raise ValueError(f"refusing to write outside {output}: {rel_path!r}")
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
     return {"written_bytes": len(content.encode()), "path": str(full_path)}

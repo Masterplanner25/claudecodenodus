@@ -7,7 +7,6 @@ import urllib.request
 
 import pytest
 from nodus.runtime.embedding import NodusRuntime
-from nodus_approvals import ApprovalPolicy
 
 from src.approval_api import ApprovalError, ApprovalService, serve
 from src.runtime import ResearchRuntime
