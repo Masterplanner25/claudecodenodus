@@ -7,7 +7,6 @@ dispatch wrappers, and the offline backend.
 from __future__ import annotations
 
 import httpx
-import pytest
 
 from src.web import HttpWebBackend, OfflineWebBackend, html_to_text
 from src.runtime import _ext_web_search, _ext_fetch_doc

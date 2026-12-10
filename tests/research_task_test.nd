@@ -254,12 +254,15 @@ t.suite("research_task workflow", fn() {
         t.assert_eq(r2["wait"]["event_type"], "approval_required", nil)
     })
 
-    t.case("checkpoint rollback on a waiting run is refused (v5 #482)", fn() {
+    t.case("a checkpoint rollback on a waiting run needs a payload", fn() {
         let r1 = run_workflow(research_task)
         let gid = r1["graph_id"]
-        let r2 = resume_workflow(gid, "before_draft", {"feedback": "revise this"})
-        t.assert_eq(r2["ok"], false, nil)
-        t.assert_eq(r2["category"], "waiting_run_checkpoint_resume", nil)
+        let bare = resume_workflow(gid, "before_draft")
+        t.assert_eq(bare["ok"], false, nil)
+        t.assert_eq(bare["category"], "waiting_run_checkpoint_resume", nil)
+        // With one, it replays from there and waits again (since Nodus 5.15).
+        let revised = resume_workflow(gid, "before_draft", {"feedback": "revise this"})
+        t.assert_eq(revised["status"], "waiting", nil)
     })
 
     t.case("recall runs before the draft and is scoped to other sessions", fn() {

@@ -11,7 +11,7 @@ and carry it into B's draft.  Hermetic: offline web backend, no LLM, no Docker.
 import os
 import sys
 
-sys.path.insert(0, r"C:\dev\claudecodenodus")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from nodus_approvals import ApprovalPolicy
 from nodus_retry import InMemoryEffectStore
 
